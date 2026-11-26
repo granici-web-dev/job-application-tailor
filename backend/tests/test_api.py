@@ -63,6 +63,25 @@ def _fake_client():
     return client
 
 
+def test_generate_returns_the_cv_and_says_so_when_the_letter_failed(client):
+    app.dependency_overrides[get_settings] = lambda: Settings(anthropic_api_key="test", model="claude-sonnet-4-6")
+    fake = Mock()
+    fake.messages.create.side_effect = [
+        _message(ANALYSIS_JSON), _message(CV_MARKDOWN), _message(CV_MARKDOWN), _message(""), _message("")
+    ]
+    app.dependency_overrides[get_anthropic_client] = lambda: fake
+
+    response = client.post("/generate", json={"url": "https://example.com/jobs/1", "text": "Backend role at Acme GmbH.", **NO_CONTACT})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["letter_error"] == "Письмо не сгенерировано: модель вернула его в неожиданном виде. CV готов."
+    assert body["id"] is None
+    assert body["cover_letter_pdf"] is None
+    assert body["files"] == {"cv": f"/files/Acme_GmbH/{body['cv_pdf']}"}
+    assert client.get(body["files"]["cv"]).status_code == 200
+
+
 def _seed_application(
     output_dir: Path,
     company: str,

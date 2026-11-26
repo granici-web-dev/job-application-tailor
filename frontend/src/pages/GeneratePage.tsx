@@ -284,19 +284,24 @@ export function GeneratePage() {
               <DownloadIcon />
               Скачать CV
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => onDownload(result.files.cover_letter)}
-            >
-              <DownloadIcon />
-              Скачать письмо
-            </button>
+            {result.files.cover_letter && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => result.files.cover_letter && onDownload(result.files.cover_letter)}
+              >
+                <DownloadIcon />
+                Скачать письмо
+              </button>
+            )}
           </div>
+          {result.letter_error && <p className="inline-error">{result.letter_error}</p>}
           {downloadError && <p className="inline-error">{downloadError}</p>}
-          <div className="result-foot">
-            <Link to="/applications">Открыть в истории</Link>
-          </div>
+          {result.id !== null && (
+            <div className="result-foot">
+              <Link to="/applications">Открыть в истории</Link>
+            </div>
+          )}
         </section>
       )}
     </main>

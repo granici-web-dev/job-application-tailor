@@ -11,10 +11,10 @@ from pathlib import Path
 from anthropic import Anthropic
 
 from backend.analyze import _strip_json_fences
-from backend.errors import LLMError, ProfileError
+from backend.errors import LetterPartsError, ProfileError
 from backend.factcheck import sentence_unit, shared_technologies, unit_stacks
 from backend.grounding import skill_wording
-from backend.llm import complete
+from backend.llm import call_tool
 from backend.models import JobAnalysis
 from backend.profile import PersonalInfo, Profile
 
@@ -22,8 +22,29 @@ logger = logging.getLogger(__name__)
 
 LETTER_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "tailor_letter.md"
 MAX_TOKENS = 1500
-# An answer that is not the JSON parts is asked for once more, then the letter fails.
+# An answer that is not the three parts is asked for once more, then the letter fails.
 LETTER_ATTEMPTS = 2
+LETTER_PARTS = ("salutation", "intro", "adjusted_paragraph")
+# The parts come through a tool the model must call, so their form is the API's to keep, not
+# the prompt's. `strict` holds the input to the schema.
+LETTER_TOOL = {
+    "name": "letter_parts",
+    "description": "Return the three parts of the cover letter you write.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "salutation": {"type": "string", "description": "The greeting line, ending with a comma."},
+            "intro": {"type": "string", "description": "The opening paragraph."},
+            "adjusted_paragraph": {
+                "type": "string",
+                "description": "The paragraph you may adjust by one sentence.",
+            },
+        },
+        "required": list(LETTER_PARTS),
+        "additionalProperties": False,
+    },
+}
 MAX_LETTER_WORDS = 300
 # At most this many sentences of the adjustable paragraph may differ from the template.
 MAX_ADDED_SENTENCES = 1
@@ -132,22 +153,47 @@ def tailor_letter(
     system_prompt, user_message = build_letter_prompt(analysis, profile, template, company_page)
     if feedback:
         user_message += "\n\n" + feedback
+    raw_answers: list[str] = []
     for attempt in range(1, LETTER_ATTEMPTS + 1):
-        raw = complete(client, model=model, system=system_prompt, user=user_message, max_tokens=MAX_TOKENS)
-        try:
-            parts = json.loads(_strip_json_fences(raw))
-            salutation, intro, adjusted = (
-                parts["salutation"], parts["intro"], parts["adjusted_paragraph"]
-            )
-        except (json.JSONDecodeError, KeyError, TypeError) as error:
-            if attempt < LETTER_ATTEMPTS:
-                logger.warning("The cover letter parts were not valid JSON; asking once more")
-                continue
-            raise LLMError(
-                f"The model did not return the cover letter parts in the expected form after "
-                f"{LETTER_ATTEMPTS} attempts. Try running the command again."
-            ) from error
-        return assemble_letter(template, analysis, salutation=salutation, intro=intro, adjusted=adjusted)
+        reply = call_tool(
+            client, model=model, system=system_prompt, user=user_message, max_tokens=MAX_TOKENS, tool=LETTER_TOOL
+        )
+        parts = letter_parts(reply.input) or letter_parts(_json_object(reply.text))
+        if parts is not None:
+            return assemble_letter(template, analysis, **parts)
+        raw_answers.append(reply.raw)
+        # The answer itself may quote the CV: it goes to the pipeline's file, never to the log.
+        logger.warning(
+            "The cover letter parts were not in the expected form on attempt %d of %d (%d characters)",
+            attempt, LETTER_ATTEMPTS, len(reply.raw),
+        )
+    raise LetterPartsError(
+        f"The model did not return the cover letter parts in the expected form after {LETTER_ATTEMPTS} attempts.",
+        raw_answers=raw_answers,
+    )
+
+
+def letter_parts(answer: object) -> dict[str, str] | None:
+    """The salutation, intro and adjusted paragraph, or None when any is missing or empty."""
+    if not isinstance(answer, dict):
+        return None
+    values = [answer.get(key) for key in LETTER_PARTS]
+    if not all(isinstance(value, str) and value.strip() for value in values):
+        return None
+    salutation, intro, adjusted = values
+    return {"salutation": salutation, "intro": intro, "adjusted": adjusted}
+
+
+def _json_object(text: str) -> object:
+    """The JSON object in a text answer, past code fences and any words before or after it."""
+    text = _strip_json_fences(text)
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end < start:
+        return None
+    try:
+        return json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
 
 
 def assemble_letter(

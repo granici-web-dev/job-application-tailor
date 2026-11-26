@@ -27,12 +27,14 @@ export interface Application {
 }
 
 export interface GenerateResult {
-  id: number
+  // null, as the letter, when the letter could not be generated: letter_error says so.
+  id: number | null
   analysis: { company_name: string; job_title: string; [key: string]: unknown }
   company: string
   cv_pdf: string
-  cover_letter_pdf: string
-  files: FileLinks
+  cover_letter_pdf: string | null
+  files: { cv: string; cover_letter?: string }
+  letter_error: string | null
 }
 
 export const JOB_TITLE_MISSING = 'job_title_missing'

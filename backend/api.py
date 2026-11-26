@@ -65,12 +65,14 @@ class GenerateRequest(BaseModel):
 
 
 class GenerateResponse(BaseModel):
-    id: int
+    # None, with the letter, when the letter could not be generated: `letter_error` says so.
+    id: int | None
     analysis: dict
     company: str
     cv_pdf: str
-    cover_letter_pdf: str
+    cover_letter_pdf: str | None
     files: dict[str, str]
+    letter_error: str | None = None
 
 
 class ApplicationResponse(BaseModel):
@@ -196,17 +198,18 @@ def generate(
     )
     company = result.company_dir.name
     cv_pdf = result.cv_pdf_path.name
-    cover_letter_pdf = result.cover_letter_pdf_path.name
+    cover_letter_pdf = result.cover_letter_pdf_path.name if result.cover_letter_pdf_path else None
+    files = {"cv": f"/files/{company}/{cv_pdf}"}
+    if cover_letter_pdf:
+        files["cover_letter"] = f"/files/{company}/{cover_letter_pdf}"
     return GenerateResponse(
         id=result.tracker_row,
         analysis=result.analysis.to_dict(),
         company=company,
         cv_pdf=cv_pdf,
         cover_letter_pdf=cover_letter_pdf,
-        files={
-            "cv": f"/files/{company}/{cv_pdf}",
-            "cover_letter": f"/files/{company}/{cover_letter_pdf}",
-        },
+        files=files,
+        letter_error=result.letter_error,
     )
 
 

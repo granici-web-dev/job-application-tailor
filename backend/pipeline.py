@@ -15,6 +15,7 @@ from backend.errors import (
     JobAnalysisError,
     JobTextMissingError,
     JobTitleMissingError,
+    LetterPartsError,
 )
 from backend.factcheck import check_cv, check_letter, fact_check_correction
 from backend.fetch import fetch_job_text, job_board_posting
@@ -60,26 +61,41 @@ from backend.tailor_letter import (
     with_project_sentence,
 )
 from backend.tracker import append_application
-from backend.utils import cover_letter_filename, cv_filename, resolve_unique_company_dir
+from backend.utils import (
+    cover_letter_draft_filename,
+    cover_letter_filename,
+    cv_filename,
+    resolve_unique_company_dir,
+)
 
 logger = logging.getLogger(__name__)
 
 TRACKER_FILENAME = "applications_tracker.xlsx"
 DRAFTS_DIRNAME = "_drafts"
+# Next to a letter written unchecked: what the fact check held against it.
+FACT_CHECK_FILENAME = "factcheck.txt"
+# In the drafts, when the letter could not be read from the model's answers: those answers.
+LETTER_RAW_FILENAME = "letter_raw_response.txt"
+LETTER_MISSING_MESSAGE = "Письмо не сгенерировано: модель вернула его в неожиданном виде. CV готов."
 MAX_FACT_CHECK_RETRIES = 2
 # The letter gets one retry: a second rarely fixes what the first did not, and a letter that
-# still fails goes back with its draft, to be corrected by hand.
+# still fails goes back with its draft, to be corrected by hand. The draft is written to the
+# folder all the same, marked as one, so a finding that turns out false costs no further run.
 LETTER_FACT_CHECK_RETRIES = 1
 
 
 @dataclass(frozen=True)
 class PipelineResult:
+    """Without a letter, `letter_error` says why, and there is no tracker row: the CV is ready,
+    the application is not."""
+
     analysis: JobAnalysis
     company_dir: Path
     cv_pdf_path: Path
-    cover_letter_pdf_path: Path
+    cover_letter_pdf_path: Path | None
     tracker_path: Path
-    tracker_row: int
+    tracker_row: int | None
+    letter_error: str | None = None
 
 
 def run_pipeline(
@@ -262,35 +278,62 @@ def run_pipeline(
             posting_names=posting_names,
         )
 
-    cover_letter_markdown = _fact_checked(
-        draft_letter,
-        check_letter_body,
-        kind="cover letter",
-        retries=LETTER_FACT_CHECK_RETRIES,
-        report_draft=True,
-    )
-    logger.info("Cover letter body has %d words", len(cover_letter_markdown.split()))
-    # The letterhead is built from data and goes on after the check, which reads the body only.
-    cover_letter_markdown = (
-        build_letterhead(profile.personal, analysis, today=today, letter_body=cover_letter_markdown)
-        + cover_letter_markdown
-    )
+    def finish_letter(body: str) -> tuple[str, bytes]:
+        # The letterhead is built from data and goes on after the check, which reads the body only.
+        markdown = build_letterhead(profile.personal, analysis, today=today, letter_body=body) + body
+        logger.info("Rendering the cover letter")
+        return markdown, render_markdown_to_pdf(markdown, line_breaks=True)
 
-    logger.info("Rendering the cover letter")
-    cover_letter_pdf = render_markdown_to_pdf(cover_letter_markdown, line_breaks=True)
+    def write_documents(
+        letter_markdown: str | None,
+        letter_pdf: bytes | None,
+        findings: list[str] | None = None,
+        raw_answers: list[str] | None = None,
+    ) -> _Written:
+        return _write_documents(
+            output_dir,
+            full_name=profile.personal.full_name,
+            company_name=analysis.company_name,
+            cv_markdown=cv_markdown,
+            cv_pdf=cv_pdf,
+            letter_markdown=letter_markdown,
+            letter_pdf=letter_pdf,
+            findings=findings,
+            raw_answers=raw_answers,
+        )
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    company_dir = resolve_unique_company_dir(output_dir, analysis.company_name)
-    drafts_dir = company_dir / DRAFTS_DIRNAME
-    drafts_dir.mkdir(parents=True)
-
-    cv_pdf_path = company_dir / cv_filename(profile.personal.full_name, analysis.company_name)
-    cover_letter_pdf_path = company_dir / cover_letter_filename(profile.personal.full_name, analysis.company_name)
-    cv_pdf_path.write_bytes(cv_pdf)
-    cover_letter_pdf_path.write_bytes(cover_letter_pdf)
-    (drafts_dir / "cv.md").write_text(cv_markdown, encoding="utf-8")
-    (drafts_dir / "cover_letter.md").write_text(cover_letter_markdown, encoding="utf-8")
-    logger.info("Wrote %s and %s", cv_pdf_path.name, cover_letter_pdf_path.name)
+    try:
+        letter_body = _fact_checked(
+            draft_letter,
+            check_letter_body,
+            kind="cover letter",
+            retries=LETTER_FACT_CHECK_RETRIES,
+            report_draft=True,
+        )
+    except FactCheckError as error:
+        # The documents go out anyway, the letter marked as a draft and the findings beside
+        # it: when a finding is false, the letter is ready as it stands. No tracker row — the
+        # application is not ready to send until someone has read the findings.
+        written = write_documents(*finish_letter(error.draft or ""), findings=error.findings)
+        logger.warning("Wrote the unchecked cover letter as %s", written.cover_letter_pdf_path.name)
+        raise
+    except LetterPartsError as error:
+        # The CV is paid for and ready; losing it to the letter would cost a whole new run.
+        written = write_documents(None, None, raw_answers=error.raw_answers)
+        logger.warning(
+            "No cover letter: the model's answers are in %s", written.company_dir / DRAFTS_DIRNAME / LETTER_RAW_FILENAME
+        )
+        return PipelineResult(
+            analysis=analysis,
+            company_dir=written.company_dir,
+            cv_pdf_path=written.cv_pdf_path,
+            cover_letter_pdf_path=None,
+            tracker_path=output_dir / TRACKER_FILENAME,
+            tracker_row=None,
+            letter_error=LETTER_MISSING_MESSAGE,
+        )
+    logger.info("Cover letter body has %d words", len(letter_body.split()))
+    written = write_documents(*finish_letter(letter_body))
 
     tracker_path = output_dir / TRACKER_FILENAME
     tracker_row = append_application(
@@ -298,20 +341,74 @@ def run_pipeline(
         analysis,
         job_url=job_url,
         created_on=today,
-        cv_file=f"{company_dir.name}/{cv_pdf_path.name}",
-        cover_letter_file=f"{company_dir.name}/{cover_letter_pdf_path.name}",
+        cv_file=f"{written.company_dir.name}/{written.cv_pdf_path.name}",
+        cover_letter_file=f"{written.company_dir.name}/{written.cover_letter_pdf_path.name}",
         location=analysis.location,
     )
     logger.info("Appended tracker row %d", tracker_row)
 
     return PipelineResult(
         analysis=analysis,
-        company_dir=company_dir,
-        cv_pdf_path=cv_pdf_path,
-        cover_letter_pdf_path=cover_letter_pdf_path,
+        company_dir=written.company_dir,
+        cv_pdf_path=written.cv_pdf_path,
+        cover_letter_pdf_path=written.cover_letter_pdf_path,
         tracker_path=tracker_path,
         tracker_row=tracker_row,
     )
+
+
+@dataclass(frozen=True)
+class _Written:
+    company_dir: Path
+    cv_pdf_path: Path
+    cover_letter_pdf_path: Path | None
+
+
+def _write_documents(
+    output_dir: Path,
+    *,
+    full_name: str,
+    company_name: str,
+    cv_markdown: str,
+    cv_pdf: bytes,
+    letter_markdown: str | None,
+    letter_pdf: bytes | None,
+    findings: list[str] | None = None,
+    raw_answers: list[str] | None = None,
+) -> _Written:
+    """The PDFs and their markdown drafts in a fresh company folder.
+
+    With `findings`, the letter is one the fact check rejected: its file is marked as a draft
+    and the findings are written beside it, so it can be judged without another run. Without
+    a letter, the CV goes alone and `raw_answers`, the model's unreadable ones, go to the drafts.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    company_dir = resolve_unique_company_dir(output_dir, company_name)
+    drafts_dir = company_dir / DRAFTS_DIRNAME
+    drafts_dir.mkdir(parents=True)
+
+    cv_pdf_path = company_dir / cv_filename(full_name, company_name)
+    cv_pdf_path.write_bytes(cv_pdf)
+    (drafts_dir / "cv.md").write_text(cv_markdown, encoding="utf-8")
+    if letter_markdown is None or letter_pdf is None:
+        (drafts_dir / LETTER_RAW_FILENAME).write_text(
+            "\n\n".join(f"--- Attempt {n} ---\n{answer}" for n, answer in enumerate(raw_answers or [], 1)),
+            encoding="utf-8",
+        )
+        logger.info("Wrote %s without a cover letter", cv_pdf_path.name)
+        return _Written(company_dir, cv_pdf_path, None)
+
+    letter_name = (cover_letter_draft_filename if findings else cover_letter_filename)(full_name, company_name)
+    cover_letter_pdf_path = company_dir / letter_name
+    cover_letter_pdf_path.write_bytes(letter_pdf)
+    (drafts_dir / "cover_letter.md").write_text(letter_markdown, encoding="utf-8")
+    if findings:
+        (company_dir / FACT_CHECK_FILENAME).write_text(
+            "The cover letter failed the fact check:\n" + "".join(f"- {finding}\n" for finding in findings),
+            encoding="utf-8",
+        )
+    logger.info("Wrote %s and %s", cv_pdf_path.name, cover_letter_pdf_path.name)
+    return _Written(company_dir, cv_pdf_path, cover_letter_pdf_path)
 
 
 def _fact_checked(
@@ -324,8 +421,9 @@ def _fact_checked(
 ) -> str:
     """A draft that passes the fact check, or FactCheckError — never a draft that fails it.
 
-    Each failed attempt is retried with its findings attached, up to `retries` times. With
-    `report_draft`, the error carries the last draft, so it can be corrected by hand.
+    Each failed attempt is retried with its findings attached, up to `retries` times. The
+    error carries the findings and the last draft; with `report_draft`, its message quotes
+    the draft too, so it can be corrected by hand.
     """
     feedback: str | None = None
     findings: list[str] = []
@@ -349,6 +447,6 @@ def _fact_checked(
     )
     if report_draft:
         message += f"\n\nThe last draft, to correct by hand:\n\n{text.strip()}"
-    raise FactCheckError(message)
+    raise FactCheckError(message, draft=text, findings=findings)
 
 

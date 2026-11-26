@@ -1,11 +1,13 @@
 import json
+import logging
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from backend.errors import LLMError, ProfileError
+from backend.errors import LetterPartsError, LLMError, ProfileError
 from backend.models import JobAnalysis
 from backend.profile import PersonalInfo, Profile
 from backend.tailor_letter import (
@@ -21,6 +23,8 @@ from backend.tailor_letter import (
     template_findings,
     unsolicited_intro_findings,
 )
+
+ANSWERS_DIR = Path(__file__).parent / "fixtures" / "letter_answers"
 
 GERMAN_BODY = "Sehr geehrte Damen und Herren,\n\nText.\n\nMit freundlichen Grüßen\nSerghei Granici"
 ENGLISH_BODY = "Dear Sir or Madam,\n\nText.\n\nKind regards,\nSerghei Granici"
@@ -159,7 +163,7 @@ TEMPLATE = """<!-- Kommentar. -->
 
 mit großem Interesse habe ich Ihre Ausschreibung als [POSITION] gelesen.
 
-Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für eine staatliche Stelle entwerfe ich ein Verwaltungssystem. Ein zweites System habe ich auditiert.
+Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.
 
 Davor war ich über zehn Jahre im UI/UX-Design tätig.
 
@@ -169,8 +173,7 @@ Mit freundlichen Grüßen
 Serghei Granici"""
 
 CORLAB = (
-    "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für eine staatliche Stelle "
-    "entwerfe ich ein Verwaltungssystem. Ein zweites System habe ich auditiert."
+    "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert."
 )
 
 
@@ -217,7 +220,7 @@ def test_the_fixed_paragraphs_go_in_word_for_word_with_placeholders_filled():
 def test_one_added_sentence_in_the_adjustable_paragraph_is_allowed():
     added = CORLAB + " Dabei arbeite ich durchgängig mit Claude Code."
     added_in_between = CORLAB.replace(
-        "Verwaltungssystem. Ein", "Verwaltungssystem. Dabei arbeite ich durchgängig mit Claude Code. Ein"
+        "Sportregister. Das", "Sportregister. Dabei arbeite ich durchgängig mit Claude Code. Das"
     )
 
     assert _findings(_letter(adjusted=added)) == []
@@ -226,29 +229,28 @@ def test_one_added_sentence_in_the_adjustable_paragraph_is_allowed():
 
 def test_a_replaced_template_sentence_is_caught():
     replaced = CORLAB.replace(
-        "Ein zweites System habe ich auditiert.", "Ein zweites System habe ich auditiert und neu gestaltet."
+        "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.", "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert und neu gestaltet."
     )
 
     assert _findings(_letter(adjusted=replaced)) == [
         "In the paragraph starting 'Aktuell verantworte ich bei CorLab Projekte …', the template's sentence "
-        "'Ein zweites System habe ich auditiert.' is missing or changed. Every sentence of the template "
+        "'Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.' is missing or changed. Every sentence of the template "
         "stays word for word; you may only add one of your own."
     ]
 
 
 def test_a_dropped_template_sentence_is_caught():
-    dropped = CORLAB.replace(" Für eine staatliche Stelle entwerfe ich ein Verwaltungssystem.", "")
+    dropped = CORLAB.replace(" Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister.", "")
 
     findings = _findings(_letter(adjusted=dropped))
 
     assert len(findings) == 1
-    assert "'Für eine staatliche Stelle entwerfe ich ein Verwaltungssystem.' is missing or changed" in findings[0]
+    assert "'Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister.' is missing or changed" in findings[0]
 
 
 def test_reordered_template_sentences_are_caught():
     reordered = (
-        "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Ein zweites System habe ich "
-        "auditiert. Für eine staatliche Stelle entwerfe ich ein Verwaltungssystem."
+        "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert. Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister."
     )
 
     assert _findings(_letter(adjusted=reordered)) == [
@@ -337,13 +339,69 @@ def test_tailor_letter_asks_once_more_after_an_answer_that_is_not_json():
     parts = {"salutation": "Sehr geehrte Damen und Herren,", "intro": "Ihre Ausschreibung hat mich angesprochen.", "adjusted_paragraph": CORLAB}
     client = Mock()
     client.messages.create.side_effect = [
-        SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(parts) + "\nNoch ein Satz.")]),
+        SimpleNamespace(content=[SimpleNamespace(type="text", text=_answer("truncated.txt"))]),
         SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(parts))]),
     ]
 
     assert tailor_letter(_analysis(), _profile(), client=client, model="m") == _letter()
     first, second = (call.kwargs["messages"][0]["content"] for call in client.messages.create.call_args_list)
     assert first == second
+
+
+def _answer(name):
+    return (ANSWERS_DIR / name).read_text(encoding="utf-8")
+
+
+def _tool_call(tool_input, text=""):
+    content = [SimpleNamespace(type="tool_use", name="letter_parts", input=tool_input)]
+    if text:
+        content.append(SimpleNamespace(type="text", text=text))
+    return SimpleNamespace(content=content, stop_reason="tool_use")
+
+
+def test_tailor_letter_asks_for_the_parts_through_the_letter_tool():
+    parts = {"salutation": "Sehr geehrte Damen und Herren,", "intro": "Ihre Ausschreibung hat mich angesprochen.", "adjusted_paragraph": CORLAB}
+    client = Mock()
+    client.messages.create.return_value = _tool_call(parts)
+
+    assert tailor_letter(_analysis(), _profile(), client=client, model="m") == _letter()
+    request = client.messages.create.call_args.kwargs
+    assert request["tool_choice"] == {"type": "tool", "name": "letter_parts"}
+    (tool,) = request["tools"]
+    assert tool["strict"] is True
+    assert tool["input_schema"]["required"] == ["salutation", "intro", "adjusted_paragraph"]
+
+
+@pytest.mark.parametrize("name", ["fenced.txt", "prose_around.txt"])
+def test_a_text_answer_is_read_past_its_fences_and_the_words_around_it(name):
+    client = _client(_answer(name))
+
+    assert tailor_letter(_analysis(), _profile(), client=client, model="m") == _letter()
+    assert client.messages.create.call_count == 1
+
+
+@pytest.mark.parametrize("name", ["truncated.txt", "empty.txt"])
+def test_an_answer_with_no_whole_parts_fails_after_two_attempts_and_keeps_the_answers(name, caplog):
+    client = _client(_answer(name))
+
+    with caplog.at_level(logging.WARNING), pytest.raises(LetterPartsError, match="after 2 attempts") as caught:
+        tailor_letter(_analysis(), _profile(), client=client, model="m")
+
+    assert client.messages.create.call_count == 2
+    assert len(caught.value.raw_answers) == 2
+    assert all(_answer(name) in raw for raw in caught.value.raw_answers)
+    # The answers quote the candidate's CV: they go to a file, never to the log.
+    assert "CorLab" not in caplog.text
+    assert "attempt 2 of 2" in caplog.text
+
+
+def test_a_tool_call_missing_a_part_is_asked_for_again():
+    parts = {"salutation": "Sehr geehrte Damen und Herren,", "intro": "Ihre Ausschreibung hat mich angesprochen.", "adjusted_paragraph": CORLAB}
+    client = Mock()
+    client.messages.create.side_effect = [_tool_call({**parts, "intro": ""}), _tool_call(parts)]
+
+    assert tailor_letter(_analysis(), _profile(), client=client, model="m") == _letter()
+    assert client.messages.create.call_count == 2
 
 
 def test_a_template_without_the_company_placeholder_needs_none():
@@ -367,8 +425,8 @@ def test_a_short_changed_sentence_without_a_dash_passes():
 
 
 def test_the_template_paragraph_itself_passes_even_with_its_own_dashes():
-    template = TEMPLATE.replace("Ein zweites System habe ich auditiert.", "Ein zweites System – bestehend – habe ich auditiert.")
-    corlab = CORLAB.replace("Ein zweites System habe ich auditiert.", "Ein zweites System – bestehend – habe ich auditiert.")
+    template = TEMPLATE.replace("Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.", "Das staatliche Arzneimittelüberwachungssystem – bestehend – habe ich auditiert.")
+    corlab = CORLAB.replace("Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.", "Das staatliche Arzneimittelüberwachungssystem – bestehend – habe ich auditiert.")
     letter = assemble_letter(
         parse_letter_template(template), _analysis(), salutation="Hallo,", intro="Einleitung.", adjusted=corlab
     )
@@ -511,11 +569,11 @@ PLACEMENT_MASTER = """# Serghei Granici
 
 _05/2026 – heute_
 
-**Verwaltungssystem für eine staatliche Stelle (Moldau):**
+**Nationales Sportregister für ein Ministerium der Republik Moldau – Design und Entwicklung:**
 
 - Cognitive Walkthrough und WCAG-2.2-AA-Audit vor der Umsetzung
 
-**Bestehendes System (Moldau) – Audit und Redesign:**
+**Staatliches Arzneimittelüberwachungssystem der Republik Moldau – Audit, Redesign und Umsetzung:**
 
 - UX/UI-Audit: 48 Befunde
 """
@@ -529,16 +587,16 @@ def _placement(adjusted):
 
 
 def test_an_added_sentence_after_its_own_system_passes():
-    after_first_system = CORLAB.replace("Verwaltungssystem. Ein", f"Verwaltungssystem. {WCAG} Ein")
+    after_first_system = CORLAB.replace("Sportregister. Das", f"Sportregister. {WCAG} Das")
 
     assert _placement(after_first_system) == []
 
 
 def test_an_added_sentence_after_another_system_is_caught():
     assert _placement(CORLAB + " " + WCAG) == [
-        f"The sentence you added, '{WCAG}', is about the system 'Verwaltungssystem für eine staatliche "
-        "Stelle (Moldau)', so it goes directly after the template's sentence 'Für eine staatliche Stelle "
-        "entwerfe ich ein Verwaltungssystem.'."
+        f"The sentence you added, '{WCAG}', is about the system 'Nationales Sportregister für ein Ministerium "
+        "der Republik Moldau – Design und Entwicklung', so it goes directly after the template's sentence "
+        "'Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister.'."
     ]
 
 
@@ -558,21 +616,21 @@ def test_without_an_added_sentence_there_is_nothing_to_place():
 
 
 def test_a_skill_listed_under_no_system_does_not_move_the_sentence_off_its_system():
-    """"Accessibility" is a skill only; the WCAG audit still places the sentence at the Verwaltungssystem."""
+    """"Accessibility" is a skill only; the WCAG audit still places the sentence at the Sportregister."""
     sentence = "Dabei habe ich einen Cognitive Walkthrough und einen Accessibility (WCAG 2.2 AA)-Audit durchgeführt."
-    after_first_system = CORLAB.replace("Verwaltungssystem. Ein", f"Verwaltungssystem. {sentence} Ein")
+    after_first_system = CORLAB.replace("Sportregister. Das", f"Sportregister. {sentence} Das")
 
     assert _placement(after_first_system) == []
-    assert "is about the system 'Verwaltungssystem" in _placement(CORLAB + " " + sentence)[0]
+    assert "is about the system 'Nationales Sportregister" in _placement(CORLAB + " " + sentence)[0]
 
 
 STACK_TEMPLATE = TEMPLATE.replace(
-    "Ein zweites System habe ich auditiert.",
-    "Für eine Arztpraxis habe ich eine Plattform gebaut. Ein zweites System habe ich auditiert.",
+    "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.",
+    "Für eine Arztpraxis habe ich eine Plattform gebaut. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.",
 )
 STACK_CORLAB = CORLAB.replace(
-    "Ein zweites System habe ich auditiert.",
-    "Für eine Arztpraxis habe ich eine Plattform gebaut. Ein zweites System habe ich auditiert.",
+    "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.",
+    "Für eine Arztpraxis habe ich eine Plattform gebaut. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.",
 )
 STACK_MASTER = PLACEMENT_MASTER + """
 **Website und Back Office für eine Kinderarzt- und Ernährungspraxis (Moldau) – Fullstack-Plattform:**
@@ -605,7 +663,7 @@ def test_one_shared_technology_is_no_stack_match():
 
 
 def test_the_stack_sentence_goes_after_the_arztpraxis_sentence():
-    after_practice = STACK_CORLAB.replace("gebaut. Ein", f"gebaut. {STACK_SENTENCE} Ein")
+    after_practice = STACK_CORLAB.replace("gebaut. Das", f"gebaut. {STACK_SENTENCE} Das")
 
     assert _stack_letter(after_practice) == []
     assert "goes directly after the template's sentence 'Für eine Arztpraxis habe ich eine Plattform gebaut.'" in (
@@ -615,7 +673,7 @@ def test_the_stack_sentence_goes_after_the_arztpraxis_sentence():
 
 def test_without_a_stack_match_the_sentence_goes_after_the_first_sentence_as_before():
     no_match = _analysis(hard_skills=["Java"], keywords=[])
-    after_practice = STACK_CORLAB.replace("gebaut. Ein", f"gebaut. {STACK_SENTENCE} Ein")
+    after_practice = STACK_CORLAB.replace("gebaut. Das", f"gebaut. {STACK_SENTENCE} Das")
 
     assert "is about the position as a whole" in _stack_letter(after_practice, no_match)[0]
 

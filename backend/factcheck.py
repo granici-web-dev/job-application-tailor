@@ -17,8 +17,9 @@ What counts as a technology or method is read from the master CV's own skills se
 the posting's skills that the master CV does not back — those are the ones a model imports.
 A posting term that occurs only inside the posting's job title or company name is a quote of
 the posting, not an import: "Business Analyst" in "Ihre Ausschreibung als Business Analyst".
-A posting term of two technologies ("Next.js / React") is held part by part: it is backed when
-the master CV backs each part, and the parts it lacks are the ones looked for.
+A posting term of two technologies ("Next.js / React", "Next.js (React)") is held part by
+part: it is backed when the master CV backs each part, and the parts it lacks are the ones
+looked for.
 
 A cover letter's opening paragraph describes the posting and the company, so the posting's
 terms in it are theirs, not the candidate's. Only a sentence of the opening that speaks of
@@ -71,8 +72,8 @@ ADJECTIVE_ENDING = re.compile(r"(lich|isch|ig|bar|sam|haft)(e|en|er|es|em)?$")
 # turns up in nearly every entry under some other spelling.
 MIN_TERM_LENGTH = 3
 MAX_POSTING_TERM_WORDS = 4
-# A posting term's parts: "Next.js / React", "Next.js/React".
-TERM_PART_SEPARATOR = "/"
+# What divides a posting term's parts: "Next.js / React", "Next.js/React", "Next.js (React)".
+TERM_PART_SEPARATOR = re.compile(r"[/()]")
 
 # The letter's paragraphs: the salutation first, then the opening about the posting.
 INTRO_INDEX = 1
@@ -359,9 +360,9 @@ class _Findings:
 def _imported_terms(posting_terms: list[str], master_markdown: str) -> list[str]:
     """The posting's terms the master CV does not back — the ones a model imports.
 
-    A term of several parts ("Next.js / React") is backed when each part is; the parts the
-    master CV lacks are what is looked for, so "Next.js / Vue" looks for "Vue". A part too
-    short to stand alone ("CI/CD", "UI/UX") keeps the term whole.
+    A term of several parts ("Next.js / React", "Next.js (React)") is backed when each part
+    is; the parts the master CV lacks are what is looked for, so "Next.js / Vue" looks for
+    "Vue". A part too short to stand alone ("CI/CD", "UI/UX") keeps the term whole.
     """
     spaced = _normalize(master_markdown)
     squashed = spaced.replace(" ", "")
@@ -369,7 +370,7 @@ def _imported_terms(posting_terms: list[str], master_markdown: str) -> list[str]
     for term in posting_terms:
         if len(term.split()) > MAX_POSTING_TERM_WORDS:
             continue
-        parts = [part.strip() for part in term.split(TERM_PART_SEPARATOR) if part.strip()]
+        parts = [part.strip() for part in TERM_PART_SEPARATOR.split(term) if part.strip()]
         if len(parts) < 2 or any(len(part) < MIN_TERM_LENGTH for part in parts):
             parts = [term]
         for part in parts:
@@ -496,8 +497,10 @@ def _split_units(body: list[str], master_markdown: str) -> tuple[list[str], tupl
     """An entry's lines outside any unit, and the units under its bold subheadings.
 
     A unit is named by the long words of its subheading that appear nowhere else in the
-    master CV: "Bestehendes Verwaltungssystem – Audit, Redesign und Umsetzung" is named by
-    "bestehendes" and "Redesign", not by "Umsetzung", which half the CV says.
+    master CV, in no form: "Staatliches Arzneimittelüberwachungssystem – Audit, Redesign und
+    Umsetzung" is named by "Arzneimittelüberwachungssystem" and "Redesign", not by "Umsetzung",
+    which half the CV says, nor by "Staatliches", which another system's bullet says as
+    "staatlichen" — a word whose inflection reads as a mention cannot tell the units apart.
     """
     common: list[str] = []
     raw: list[tuple[str, list[str]]] = []
@@ -515,7 +518,8 @@ def _split_units(body: list[str], master_markdown: str) -> tuple[list[str], tupl
         text = "\n".join(lines)
         elsewhere = set(_normalize(master_markdown.replace(text, " ")).split())
         words = {word for word in _normalize(PARENTHETICAL.sub(" ", name)).split() if len(word) >= 8}
-        units.append(_Unit(name=name, text=text, anchors=frozenset(words - elsewhere)))
+        anchors = {word for word in words if not any(_inflected(other, word) for other in elsewhere)}
+        units.append(_Unit(name=name, text=text, anchors=frozenset(anchors)))
     return common, tuple(units)
 
 
@@ -567,19 +571,22 @@ def _names_same(token: str, anchor: str) -> bool:
     differs from the name by an ending of a letter or two. The head alone ("Unternehmen" for
     "Möbelunternehmen") names nothing: it is the word the compound narrows down.
     """
-    if token == anchor:
+    if _inflected(token, anchor):
         return True
     # Only the text's word may be much longer: "Sprachen" is not a mention of
     # "Spracherwerb" just because the name starts with it.
     if len(anchor) >= 6 and (token.startswith(anchor) or token.endswith(anchor)):
-        return True
-    if len(token) >= 6 and anchor.startswith(token) and len(anchor) - len(token) <= 2:
         return True
     if anchor.endswith(token):
         return False
     if min(len(token), len(anchor)) < 9:
         return False
     return _common_suffix(ADJECTIVE_ENDING.sub("", token), ADJECTIVE_ENDING.sub("", anchor)) >= 5
+
+
+def _inflected(token: str, anchor: str) -> bool:
+    """Whether the token is the anchor itself or an inflected form of it, "staatlich" for "staatliche"."""
+    return token == anchor or (len(token) >= 6 and anchor.startswith(token) and len(anchor) - len(token) <= 2)
 
 
 def _common_suffix(a: str, b: str) -> int:

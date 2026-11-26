@@ -23,6 +23,11 @@ def cover_letter_filename(full_name: str, company_name: str) -> str:
     return f"CoverLetter_{sanitize_path_component(full_name)}_{sanitize_path_component(company_name)}.pdf"
 
 
+def cover_letter_draft_filename(full_name: str, company_name: str) -> str:
+    """The letter's filename when it goes out unchecked, to be read before it is sent."""
+    return cover_letter_filename(full_name, company_name).removesuffix(".pdf") + "_DRAFT.pdf"
+
+
 def resolve_unique_company_dir(output_root: Path, company_name: str) -> Path:
     base = sanitize_path_component(company_name)
     candidate = output_root / base

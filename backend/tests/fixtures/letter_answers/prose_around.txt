@@ -1,0 +1,9 @@
+Hier sind die drei Teile des Anschreibens:
+
+{
+  "salutation": "Sehr geehrte Damen und Herren,",
+  "intro": "Ihre Ausschreibung hat mich angesprochen.",
+  "adjusted_paragraph": "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert."
+}
+
+Ich habe den Absatz unverändert gelassen, da keine weitere Tatsache passt.

@@ -1,4 +1,4 @@
-from backend.factcheck import check_cv, check_letter, fact_check_correction
+from backend.factcheck import check_cv, check_letter, fact_check_correction, sentence_unit
 
 MASTER = """# Serghei Granici
 
@@ -26,12 +26,12 @@ _05/2026 – heute_
 
 Eigenverantwortliche Leitung von Projekten, durchgängig mit Claude Code.
 
-**Verwaltungssystem für eine staatliche Stelle (Moldau) – Design und Entwicklung:**
+**Nationales Sportregister für ein Ministerium der Republik Moldau – Design und Entwicklung:**
 
 - Prototypen für 6 Rollen auf dem staatlichen Design-System
 - Cognitive Walkthrough und WCAG-2.2-AA-Audit vor der Übergabe in die Entwicklung
 
-**Bestehendes Verwaltungssystem (Moldau) – Audit, Redesign und Umsetzung:**
+**Staatliches Arzneimittelüberwachungssystem der Republik Moldau – Audit, Redesign und Umsetzung:**
 
 - UX/UI-Audit über 6 Rollen und 3 Sprachen: 48 Befunde
 - Redesign auf Basis des Audits
@@ -75,7 +75,7 @@ LETTER = """Sehr geehrte Damen und Herren,
 
 mit großem Interesse habe ich Ihre Ausschreibung gelesen.
 
-Aktuell arbeite ich als AI-native Product Designer & Full-stack Developer bei CorLab. Für eine staatliche Stelle entwerfe ich Prototypen für sechs Rollen. Ein zweites, bestehendes System habe ich auditiert und neu gestaltet.
+Aktuell arbeite ich als AI-native Product Designer & Full-stack Developer bei CorLab. Für ein Ministerium der Republik Moldau entwerfe ich Prototypen für sechs Rollen. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert und neu gestaltet.
 
 Davor war ich über zehn Jahre im UI/UX-Design tätig, zuletzt bei der dilotec GmbH.
 
@@ -265,8 +265,8 @@ def test_the_openings_claims_about_the_candidate_are_held_to_the_master_cv():
 
 def test_a_posting_term_in_the_corlab_paragraph_is_caught():
     letter = LETTER.replace(
-        "Ein zweites, bestehendes System habe ich auditiert und neu gestaltet.",
-        "Ein zweites, bestehendes System habe ich auditiert und für AdTech neu gestaltet.",
+        "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert und neu gestaltet.",
+        "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert und für AdTech neu gestaltet.",
     )
 
     assert _check_letter(letter, posting_terms=POSTING_INTRO_TERMS) == [
@@ -279,6 +279,18 @@ def test_a_posting_term_of_two_technologies_passes_when_the_master_cv_has_both()
 
     assert _check_letter(letter, posting_terms=["Next.js / React"]) == []
     assert _check_letter(letter, posting_terms=["Next.js/React"]) == []
+
+
+def test_a_posting_term_with_a_parenthesized_part_is_held_part_by_part():
+    letter = LETTER.replace("mit Next.js, NestJS", "mit Next.js, React, NestJS")
+
+    assert _check_letter(letter, posting_terms=["Next.js (React)"]) == []
+
+    letter = LETTER.replace("mit Next.js, NestJS", "mit Next.js, Vue, NestJS")
+
+    assert _check_letter(letter, posting_terms=["Next.js (Vue)"]) == [
+        "'Vue' does not appear in the master CV."
+    ]
 
 
 def test_a_posting_term_of_two_technologies_looks_for_the_one_the_master_cv_lacks():
@@ -425,22 +437,66 @@ def test_a_method_moved_to_the_other_project_inside_a_position_is_caught_in_the_
     assert len(findings) == 1
     assert findings[0].startswith(
         "'WCAG' is tied to 'AI-native Product Designer & Full-stack Developer — CorLab (Praktikum) "
-        "› Bestehendes Verwaltungssystem (Moldau) – Audit, Redesign und Umsetzung'"
+        "› Staatliches Arzneimittelüberwachungssystem der Republik Moldau – Audit, Redesign und Umsetzung'"
     )
-    assert "› Verwaltungssystem für eine staatliche Stelle" in findings[0]
+    assert "› Nationales Sportregister für ein Ministerium" in findings[0]
 
 
 def test_a_method_moved_to_the_other_project_inside_a_position_is_caught_in_the_letter():
     letter = LETTER.replace(
-        "Ein zweites, bestehendes System habe ich auditiert und neu gestaltet.",
-        "Ein zweites, bestehendes System habe ich mit einem WCAG-Audit geprüft.",
+        "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert und neu gestaltet.",
+        "Das staatliche Arzneimittelüberwachungssystem habe ich mit einem WCAG-Audit geprüft.",
     )
 
     findings = _check_letter(letter)
 
     assert len(findings) == 1
     assert "'WCAG' is tied to" in findings[0]
-    assert "› Bestehendes Verwaltungssystem" in findings[0]
+    assert "› Staatliches Arzneimittelüberwachungssystem" in findings[0]
+
+
+def test_the_letter_binds_a_sentence_to_a_system_by_its_name():
+    """"Sportregister" and "Arzneimittelüberwachungssystem" each name their own system."""
+    context = "Aktuell arbeite ich als AI-native Product Designer & Full-stack Developer bei CorLab."
+
+    assert sentence_unit("Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister.", context, MASTER) == (
+        "Nationales Sportregister für ein Ministerium der Republik Moldau – Design und Entwicklung"
+    )
+    assert sentence_unit("Das staatliche Arzneimittelüberwachungssystem habe ich auditiert.", context, MASTER) == (
+        "Staatliches Arzneimittelüberwachungssystem der Republik Moldau – Audit, Redesign und Umsetzung"
+    )
+
+
+def test_a_number_of_the_other_system_under_the_sportregister_is_caught_in_the_letter():
+    letter = LETTER.replace(
+        "entwerfe ich Prototypen für sechs Rollen.", "entwerfe ich Prototypen für sechs Rollen mit 48 Befunden."
+    )
+
+    findings = _check_letter(letter)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("The number 48 is tied to")
+    assert "› Nationales Sportregister" in findings[0]
+    assert "only under 'AI-native Product Designer & Full-stack Developer — CorLab (Praktikum) › Staatliches Arzneimittelüberwachungssystem" in findings[0]
+
+
+def test_a_method_of_the_other_system_under_the_arzneimittel_system_is_caught_in_the_letter():
+    letter = LETTER.replace(
+        "Das staatliche Arzneimittelüberwachungssystem habe ich auditiert",
+        "Das staatliche Arzneimittelüberwachungssystem habe ich mit einem Cognitive Walkthrough auditiert",
+    )
+
+    findings = _check_letter(letter)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("'Cognitive Walkthrough' is tied to")
+    assert "› Staatliches Arzneimittelüberwachungssystem" in findings[0]
+    assert "only under 'AI-native Product Designer & Full-stack Developer — CorLab (Praktikum) › Nationales Sportregister" in findings[0]
+
+
+def test_a_word_with_an_inflected_form_elsewhere_names_no_system():
+    """"Staatliches" in the second system's name is "staatlichen" in the first one's bullet, so it names neither."""
+    assert _check_cv(MASTER) == []
 
 
 def test_a_line_that_names_a_project_outranks_the_subheading_above_it():
@@ -448,7 +504,7 @@ def test_a_line_that_names_a_project_outranks_the_subheading_above_it():
         **{
             "- Redesign auf Basis des Audits": (
                 "- Redesign auf Basis des Audits\n"
-                "- Für die staatliche Stelle: Cognitive Walkthrough vor der Übergabe"
+                "- Für das Sportregister: Cognitive Walkthrough vor der Übergabe"
             )
         }
     )
@@ -495,11 +551,11 @@ THREE_SYSTEMS_MASTER = """# Serghei Granici
 
 _05/2026 – heute_
 
-**Verwaltungssystem für eine staatliche Stelle (Moldau) – Design und Entwicklung:**
+**Nationales Sportregister für ein Ministerium der Republik Moldau – Design und Entwicklung:**
 
 - Cognitive Walkthrough und WCAG-2.2-AA-Audit vor der Umsetzung
 
-**Bestehendes Verwaltungssystem (Moldau) – Audit, Redesign und Umsetzung:**
+**Staatliches Arzneimittelüberwachungssystem der Republik Moldau – Audit, Redesign und Umsetzung:**
 
 - UX/UI-Audit über 6 Rollen
 
@@ -537,7 +593,7 @@ def test_the_third_corlab_system_is_its_own_unit():
 
 
 def test_a_shared_adjective_ending_names_no_other_system():
-    """"Öffentliche" in the third system's bullet is not "staatliche" in the first one's name."""
+    """"Öffentliche" in the third system's bullet is not "staatliches" in the second one's name."""
     master = THREE_SYSTEMS_MASTER.replace("- UX/UI-Audit über 6 Rollen", "- UX/UI-Audit über 6 Rollen, 3 Sprachen")
 
     assert check_cv(master, master, posting_terms=[]) == []

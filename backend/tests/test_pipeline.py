@@ -292,7 +292,47 @@ def test_a_letter_that_fails_the_fact_check_twice_stops_with_its_last_draft(tmp_
     assert "after 2 attempts" in message
     assert "The number 99 does not appear in the master CV." in message
     assert "The last draft, to correct by hand:\n\nDear Hiring Team,\n\nAt DataForge GmbH I have worked for 99 clients." in message
-    assert not (tmp_path / "out").exists()
+
+
+def test_a_letter_that_fails_the_fact_check_twice_is_still_written_as_a_draft(tmp_path):
+    bad_letter = json.dumps(
+        {**json.loads(LETTER_JSON), "intro": "At DataForge GmbH I have worked for 99 clients."}
+    )
+    client = _client_returning(SHORT_MASTER, SHORT_MASTER, *[bad_letter] * 3)
+
+    with pytest.raises(FactCheckError):
+        _run(tmp_path, _profile_dir_with_master(tmp_path, SHORT_MASTER), client)
+
+    company_dir = tmp_path / "out" / "Acme_GmbH"
+    assert (company_dir / "CV_Ivan_Petrov_Acme_GmbH.pdf").read_bytes().startswith(b"%PDF")
+    assert (company_dir / "CoverLetter_Ivan_Petrov_Acme_GmbH_DRAFT.pdf").read_bytes().startswith(b"%PDF")
+    assert not (company_dir / "CoverLetter_Ivan_Petrov_Acme_GmbH.pdf").exists()
+    assert (company_dir / "factcheck.txt").read_text(encoding="utf-8") == (
+        "The cover letter failed the fact check:\n- The number 99 does not appear in the master CV.\n"
+    )
+    letter_draft = (company_dir / "_drafts" / "cover_letter.md").read_text(encoding="utf-8")
+    assert letter_draft.startswith('<p class="letter-sender">Ivan Petrov')
+    assert "At DataForge GmbH I have worked for 99 clients." in letter_draft
+    # Not an application yet: nothing is sent until the findings are read.
+    assert not (tmp_path / "out" / "applications_tracker.xlsx").exists()
+
+
+def test_a_letter_the_model_never_returns_in_form_leaves_the_cv_ready(tmp_path):
+    truncated = LETTER_JSON[: len(LETTER_JSON) // 2]
+    client = _client_returning(SHORT_MASTER, SHORT_MASTER, truncated, truncated)
+
+    result = _run(tmp_path, _profile_dir_with_master(tmp_path, SHORT_MASTER), client)
+
+    assert result.letter_error == "Письмо не сгенерировано: модель вернула его в неожиданном виде. CV готов."
+    assert result.cv_pdf_path.read_bytes().startswith(b"%PDF")
+    assert result.cover_letter_pdf_path is None
+    assert [path.name for path in result.company_dir.glob("*.pdf")] == [result.cv_pdf_path.name]
+    raw = (result.company_dir / "_drafts" / "letter_raw_response.txt").read_text(encoding="utf-8")
+    assert raw.count(truncated) == 2
+    assert "--- Attempt 2 ---" in raw
+    # Not an application yet: there is no letter to send.
+    assert result.tracker_row is None
+    assert not (tmp_path / "out" / "applications_tracker.xlsx").exists()
 
 
 def test_a_cv_over_two_pages_keeps_every_role_and_goes_out_anyway(tmp_path):

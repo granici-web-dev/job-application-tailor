@@ -1,0 +1,7 @@
+```json
+{
+  "salutation": "Sehr geehrte Damen und Herren,",
+  "intro": "Ihre Ausschreibung hat mich angesprochen.",
+  "adjusted_paragraph": "Aktuell verantworte ich bei CorLab Projekte komplett selbst. Für ein Ministerium der Republik Moldau entwerfe ich ein nationales Sportregister. Das staatliche Arzneimittelüberwachungssystem habe ich auditiert."
+}
+```

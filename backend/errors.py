@@ -21,6 +21,14 @@ class LLMError(TailorError):
     pass
 
 
+class LetterPartsError(LLMError):
+    """The model never returned the letter's parts in a usable form; `raw_answers` are what it sent."""
+
+    def __init__(self, message: str, *, raw_answers: list[str]) -> None:
+        super().__init__(message)
+        self.raw_answers = list(raw_answers)
+
+
 class ProfileError(TailorError):
     pass
 
@@ -34,7 +42,12 @@ class ApplicationNotFoundError(TailorError):
 
 
 class FactCheckError(TailorError):
-    pass
+    """A document still fails the fact check; `draft` is its last text, `findings` the reasons."""
+
+    def __init__(self, message: str, *, draft: str | None = None, findings: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.draft = draft
+        self.findings = list(findings or [])
 
 
 class JobTitleMissingError(TailorError):
